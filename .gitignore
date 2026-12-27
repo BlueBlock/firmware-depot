@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+.DS_Store
+Thumbs.db
+*.log
+fleet-profile.local.yaml
+fleet-profile.private.yaml
+.scratch/
+archive-local/
+test-results/
+playwright-report/
+tests/webui/node_modules/

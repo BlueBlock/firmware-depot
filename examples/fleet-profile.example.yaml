@@ -1,0 +1,66 @@
+# Example fleet-profile.yaml (generic RFC 5737 / placeholder hardware profile).
+# Keep your real homelab fleet profile outside public git repositories!
+schema_version: 1
+profile_name: "Example Lab Fleet (12G/13G)"
+dell_catalog_url: "https://downloads.dell.com/catalog/Catalog.xml.gz"
+dell_base_url: "https://downloads.dell.com"
+
+# Match Windows Update Packages (.EXE) for iDRAC / Lifecycle Controller / Redfish
+allowed_package_types:
+  - LWXP
+  - LW64
+
+# Match systems by exact Dell hexadecimal systemID (never fuzzy model names).
+# Tip: inspect an existing Dell Catalog.xml to confirm exact systemIDs for your models.
+systems:
+  - system_id: "0619"
+    label: "PowerEdge 13G Example A"
+    component_types: ["BIOS", "FRMW"]
+    require_pci_match_for_cards: true
+  - system_id: "04F7"
+    label: "PowerEdge 12G Example B"
+    component_types: ["BIOS", "FRMW"]
+    require_pci_match_for_cards: true
+
+# Match add-in cards by exact PCI vendor:device[:subvendor:subdevice] IDs.
+# Setting `system_ids` prevents 14G+ card firmware from matching 12G/13G systems.
+pci_devices:
+  - vendor_id: "8086"
+    device_id: "154d"
+    sub_vendor_id: "8086"
+    sub_device_id: "7b11"
+    label: "Intel X520 2P 10GbE"
+    system_ids: ["0619", "04F7"]
+  - vendor_id: "1000"
+    device_id: "0097"
+    sub_vendor_id: "1028"
+    sub_device_id: "1f53"
+    label: "Dell HBA330 Mini"
+    system_ids: ["0619"]
+
+# Explicitly block broken repacks or packages rejected by iDRAC8's frozen cert store.
+exclude_release_ids: []
+exclude_paths:
+  - "_A08_05.EXE"
+
+# Pin proven-good builds to supersede newer upstream repacks.
+# Place local pinned binaries under <ARCHIVE_ROOT>/dell/pins/ or provide `source_url`.
+pins:
+  - id: "x520-wttp6-22.0.9"
+    name: "Intel X520 / I350 Network Firmware 22.0.9"
+    release_id: "WTTP6"
+    version: "22.0.9"
+    repo_path: "pins/Network_Firmware_WTTP6_WN64_22.0.9.EXE"
+    local_pin_file: "Network_Firmware_WTTP6_WN64_22.0.9.EXE"
+    component_type: "FRMW"
+    category: "Network"
+    package_type: "LW64"
+    system_ids: ["0619", "04F7"]
+    pci_ids: ["8086:154d:8086:7b11"]
+    supersedes_pci_ids: ["8086:154d:8086:7b11"]
+    reason: "Final Dell DUP supporting Intel X520 (22.5.7+ drops X520)"
+    verification:
+      idrac7: untested
+      idrac8: verified
+      idrac9: na
+      notes: "Known-good build for X520"
