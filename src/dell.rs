@@ -15,6 +15,8 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use quick_xml::Reader;
+use quick_xml::XmlVersion;
+use quick_xml::escape::unescape as xml_unescape;
 use quick_xml::events::{BytesStart, Event};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -315,7 +317,11 @@ pub fn parse_dell_catalog_xml(xml: &str) -> Result<Vec<CatalogComponent>> {
             }
             Event::Text(ref e) => {
                 if in_component && (in_name_display || in_category_display) {
-                    let text = e.unescape().unwrap_or_default().trim().to_string();
+                    let raw_text = e.xml_content(XmlVersion::default()).unwrap_or_default();
+                    let text = match xml_unescape(&raw_text) {
+                        Ok(s) => s.trim().to_string(),
+                        Err(_) => raw_text.trim().to_string(),
+                    };
                     if !text.is_empty() {
                         if in_name_display && cur_name.is_empty() {
                             cur_name = text;
@@ -409,7 +415,9 @@ fn get_attr(e: &BytesStart<'_>, name: &str) -> Result<Option<String>> {
     for attr in e.attributes() {
         let attr = attr?;
         if attr.key.as_ref() == name.as_bytes() {
-            return Ok(Some(attr.unescape_value()?.into_owned()));
+            return Ok(Some(
+                attr.normalized_value(XmlVersion::default())?.into_owned(),
+            ));
         }
     }
     Ok(None)
