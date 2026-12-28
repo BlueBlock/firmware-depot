@@ -357,6 +357,7 @@ pub fn populate_demo_archive(layout: &ArchiveLayout) -> Result<UnifiedInventory>
         label: "PowerEdge 13G (Example)".to_string(),
         component_types: vec![],
         categories: vec![],
+        exclude_categories: vec![],
         require_pci_match_for_cards: true,
     });
 

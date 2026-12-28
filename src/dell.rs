@@ -44,7 +44,9 @@ pub struct CatalogComponent {
     pub name: String,
     /// Component type value (`FRMW`, `BIOS`, `DRVR`, etc.).
     pub component_type: String,
-    /// Category code/display.
+    /// Category code attribute (`BI`, `NI`, `AS`, `SA`, `SE`, `SF`, etc.).
+    pub category_code: String,
+    /// Category display label.
     pub category: String,
     /// Normalized uppercase Dell `systemID` values (e.g., `"0619"`).
     pub system_ids: BTreeSet<String>,
@@ -118,6 +120,8 @@ pub struct SyncReport {
     pub reused: usize,
     /// Packages skipped (e.g., dry-run or offline missing file).
     pub skipped: usize,
+    /// Planned entries printed during `--dry-run` (`"[pin]" / "[match] ..."`).
+    pub planned_entries: Vec<String>,
     /// Warnings generated during sync (e.g., missing pin file, superseded repacks).
     pub warnings: Vec<String>,
 }
@@ -200,6 +204,7 @@ pub fn parse_dell_catalog_xml(xml: &str) -> Result<Vec<CatalogComponent>> {
     reader.config_mut().trim_text(false);
 
     let mut components = Vec::new();
+    let mut in_prerequisites = false;
     let mut in_component = false;
     let mut comp_start_pos: usize = 0;
 
@@ -211,6 +216,7 @@ pub fn parse_dell_catalog_xml(xml: &str) -> Result<Vec<CatalogComponent>> {
     let mut cur_size: u64 = 0;
     let mut cur_name = String::new();
     let mut cur_comp_type = String::new();
+    let mut cur_category_code = String::new();
     let mut cur_category = String::new();
     let mut cur_systems = BTreeSet::new();
     let mut cur_pcis: Vec<PciTuple> = Vec::new();
@@ -226,7 +232,9 @@ pub fn parse_dell_catalog_xml(xml: &str) -> Result<Vec<CatalogComponent>> {
             Event::Start(ref e) => {
                 let name_q = e.name();
                 let tag = local_name_str(name_q.as_ref());
-                if tag == "SoftwareComponent" {
+                if tag == "Prerequisites" {
+                    in_prerequisites = true;
+                } else if !in_prerequisites && tag == "SoftwareComponent" {
                     in_component = true;
                     comp_start_pos = pos_before;
                     cur_path = get_attr(e, "path")?.unwrap_or_default();
@@ -239,6 +247,7 @@ pub fn parse_dell_catalog_xml(xml: &str) -> Result<Vec<CatalogComponent>> {
                         .unwrap_or(0);
                     cur_name.clear();
                     cur_comp_type.clear();
+                    cur_category_code.clear();
                     cur_category.clear();
                     cur_systems.clear();
                     cur_pcis.clear();
@@ -249,6 +258,7 @@ pub fn parse_dell_catalog_xml(xml: &str) -> Result<Vec<CatalogComponent>> {
                         "Category" => {
                             in_category = true;
                             if let Some(val) = get_attr(e, "value")? {
+                                cur_category_code = val.clone();
                                 if cur_category.is_empty() {
                                     cur_category = val;
                                 }
@@ -291,6 +301,7 @@ pub fn parse_dell_catalog_xml(xml: &str) -> Result<Vec<CatalogComponent>> {
                         }
                         "Category" => {
                             if let Some(val) = get_attr(e, "value")? {
+                                cur_category_code = val.clone();
                                 if cur_category.is_empty() {
                                     cur_category = val;
                                 }
@@ -346,7 +357,9 @@ pub fn parse_dell_catalog_xml(xml: &str) -> Result<Vec<CatalogComponent>> {
             Event::End(ref e) => {
                 let name_q = e.name();
                 let tag = local_name_str(name_q.as_ref());
-                if tag == "SoftwareComponent" && in_component {
+                if tag == "Prerequisites" {
+                    in_prerequisites = false;
+                } else if tag == "SoftwareComponent" && in_component {
                     let end_pos = reader.buffer_position() as usize;
                     let raw_xml = xml
                         .get(comp_start_pos..end_pos)
@@ -366,6 +379,7 @@ pub fn parse_dell_catalog_xml(xml: &str) -> Result<Vec<CatalogComponent>> {
                                 cur_name.clone()
                             },
                             component_type: cur_comp_type.clone(),
+                            category_code: cur_category_code.clone(),
                             category: cur_category.clone(),
                             system_ids: cur_systems.clone(),
                             pci_devices: cur_pcis.clone(),
@@ -580,11 +594,15 @@ fn system_rule_matches(comp: &CatalogComponent, rule: &SystemRule) -> bool {
         return false;
     }
     if !rule.categories.is_empty()
-        && !rule
-            .categories
-            .iter()
-            .any(|c| c.eq_ignore_ascii_case(&comp.category))
+        && !rule.categories.iter().any(|c| {
+            c.eq_ignore_ascii_case(&comp.category) || c.eq_ignore_ascii_case(&comp.category_code)
+        })
     {
+        return false;
+    }
+    if rule.exclude_categories.iter().any(|c| {
+        c.eq_ignore_ascii_case(&comp.category) || c.eq_ignore_ascii_case(&comp.category_code)
+    }) {
         return false;
     }
     true
@@ -715,9 +733,18 @@ pub fn sync_dell(
         let maybe_catalog_xml = catalog_components
             .iter()
             .find(|c| normalize_rel_path(&c.path).ok().as_deref() == Some(repo_path.as_str()))
+            .or_else(|| {
+                catalog_components
+                    .iter()
+                    .find(|c| c.release_id.eq_ignore_ascii_case(&pin.release_id))
+            })
             .map(|c| c.raw_xml.clone());
 
         if opts.dry_run {
+            report.planned_entries.push(format!(
+                "[pin]   {} v{} ({}) -> {}",
+                pin.release_id, pin.version, pin.category, repo_path
+            ));
             report.pinned_applied += 1;
             continue;
         }
@@ -744,11 +771,13 @@ pub fn sync_dell(
             .cloned()
             .unwrap_or_else(|| pin.verification.clone());
 
-        let raw_component_xml = maybe_catalog_xml.or_else(|| {
-            Some(synthesize_component_xml(
-                pin, &repo_path, size_bytes, &sha256,
-            ))
-        });
+        let raw_component_xml = maybe_catalog_xml
+            .map(|xml| rewrite_pinned_component_xml(&xml, pin, &repo_path, size_bytes, &sha256))
+            .or_else(|| {
+                Some(synthesize_component_xml(
+                    pin, &repo_path, size_bytes, &sha256,
+                ))
+            });
 
         final_records.push(DellPackageRecord {
             release_id: pin.release_id.clone(),
@@ -797,6 +826,15 @@ pub fn sync_dell(
         );
 
         if opts.dry_run {
+            report.planned_entries.push(format!(
+                "[match] {} v{} ({}/{}) -> {} [{}]",
+                comp.release_id,
+                comp.vendor_version,
+                comp.component_type,
+                comp.category_code,
+                repo_path,
+                matched_rules.join(", ")
+            ));
             continue;
         }
 
@@ -953,6 +991,82 @@ pub fn generate_trimmed_catalog(layout: &ArchiveLayout, manifest: &DellManifest)
     Ok(())
 }
 
+fn rewrite_pinned_component_xml(
+    upstream_xml: &str,
+    pin: &PinOverride,
+    repo_path: &str,
+    size_bytes: u64,
+    sha256: &str,
+) -> String {
+    let mut xml = upstream_xml.to_string();
+    if let Some(gt_idx) = xml.find('>') {
+        let mut open_tag = xml[..gt_idx].to_string();
+        open_tag = replace_or_insert_attr(&open_tag, "path", repo_path);
+        open_tag = replace_or_insert_attr(&open_tag, "size", &size_bytes.to_string());
+        open_tag = replace_or_insert_attr(&open_tag, "hash", sha256);
+        open_tag = replace_or_insert_attr(&open_tag, "hashAlgorithm", "SHA256");
+        open_tag = strip_attr(&open_tag, "hashMD5");
+        xml = format!("{open_tag}{}", &xml[gt_idx..]);
+    }
+
+    let missing_sids: Vec<String> = pin
+        .system_ids
+        .iter()
+        .map(|s| normalize_hex_upper(s))
+        .filter(|sid| !sid.is_empty() && !xml.contains(&format!("systemID=\"{sid}\"")))
+        .collect();
+
+    if !missing_sids.is_empty() {
+        let mut models = String::new();
+        for sid in &missing_sids {
+            models.push_str(&format!(
+                "<Model systemID=\"{}\" systemIDType=\"BIOS\"><Display lang=\"en\">System {}</Display></Model>",
+                xml_escape(sid),
+                xml_escape(sid)
+            ));
+        }
+        if let Some(idx) = xml.find("</Brand>") {
+            xml.insert_str(idx, &models);
+        } else if let Some(idx) = xml.find("</SupportedSystems>") {
+            let brand = format!(
+                "<Brand key=\"3\" prefix=\"PE\"><Display lang=\"en\">PowerEdge</Display>{models}</Brand>"
+            );
+            xml.insert_str(idx, &brand);
+        }
+    }
+
+    xml
+}
+
+fn replace_or_insert_attr(open_tag: &str, attr: &str, value: &str) -> String {
+    let needle = format!(" {attr}=\"");
+    if let Some(start) = open_tag.find(&needle) {
+        let val_start = start + needle.len();
+        if let Some(rel_end) = open_tag[val_start..].find('"') {
+            let val_end = val_start + rel_end;
+            return format!(
+                "{}{}{}",
+                &open_tag[..val_start],
+                xml_escape(value),
+                &open_tag[val_end..]
+            );
+        }
+    }
+    format!("{open_tag} {attr}=\"{}\"", xml_escape(value))
+}
+
+fn strip_attr(open_tag: &str, attr: &str) -> String {
+    let needle = format!(" {attr}=\"");
+    if let Some(start) = open_tag.find(&needle) {
+        let val_start = start + needle.len();
+        if let Some(rel_end) = open_tag[val_start..].find('"') {
+            let after_quote = val_start + rel_end + 1;
+            return format!("{}{}", &open_tag[..start], &open_tag[after_quote..]);
+        }
+    }
+    open_tag.to_string()
+}
+
 fn synthesize_component_xml(
     pin: &PinOverride,
     repo_path: &str,
@@ -960,7 +1074,7 @@ fn synthesize_component_xml(
     sha256: &str,
 ) -> String {
     let mut out = format!(
-        "<SoftwareComponent path=\"{}\" packageID=\"{}\" releaseID=\"{}\" vendorVersion=\"{}\" dellVersion=\"{}\" packageType=\"{}\" size=\"{}\" hashSHA256=\"{}\">",
+        "<SoftwareComponent schemaVersion=\"3.0\" path=\"{}\" packageID=\"{}\" releaseID=\"{}\" vendorVersion=\"{}\" dellVersion=\"{}\" packageType=\"{}\" size=\"{}\" hash=\"{}\" hashAlgorithm=\"SHA256\">",
         xml_escape(repo_path),
         xml_escape(&pin.release_id),
         xml_escape(&pin.release_id),
@@ -1362,6 +1476,13 @@ mod tests {
     <Category value="SE"><Display lang="en">SAS Non-RAID</Display></Category>
     <SupportedSystems><Brand key="3"><Model systemID="0715"><Display lang="en">PowerEdge R740</Display></Model></Brand></SupportedSystems>
   </SoftwareComponent>
+  <Prerequisites>
+    <SoftwareComponent path="FOLDER000001M/1/Old_Prereq_2091K.EXE" releaseID="2091K" vendorVersion="2.40.40.40" dellVersion="A00" packageType="LW64" size="512">
+      <Name><Display lang="en">Obsolete Prerequisite</Display></Name>
+      <ComponentType value="FRMW"/>
+      <SupportedSystems><Brand key="3"><Model systemID="0619"/></Brand></SupportedSystems>
+    </SoftwareComponent>
+  </Prerequisites>
 </Manifest>"#;
 
     #[test]
@@ -1388,6 +1509,7 @@ mod tests {
                 label: "R730xd".to_string(),
                 component_types: vec![],
                 categories: vec![],
+                exclude_categories: vec![],
                 require_pci_match_for_cards: true,
             }],
             pci_devices: vec![PciRule {

@@ -95,9 +95,13 @@ pub struct SystemRule {
     #[serde(default)]
     pub component_types: Vec<String>,
 
-    /// Optional Dell `Category` values to include for this system (empty = all categories).
+    /// Optional Dell `Category` codes or display names to include for this system (empty = all categories).
     #[serde(default)]
     pub categories: Vec<String>,
+
+    /// Optional Dell `Category` codes or display names to exclude (e.g., `["AS", "SA"]` to skip OEM drive firmware).
+    #[serde(default)]
+    pub exclude_categories: Vec<String>,
 
     /// When `true`, only match components that do NOT require a specific PCI device unless also matched by `pci_devices`.
     #[serde(default = "default_true")]

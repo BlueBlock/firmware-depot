@@ -306,6 +306,9 @@ fn run() -> Result<()> {
                 rep.reused,
                 rep.skipped
             );
+            for line in &rep.planned_entries {
+                println!("  {line}");
+            }
             for w in &rep.warnings {
                 eprintln!("WARN: {w}");
             }

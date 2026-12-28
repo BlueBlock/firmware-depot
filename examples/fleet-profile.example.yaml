@@ -16,10 +16,12 @@ systems:
   - system_id: "0619"
     label: "PowerEdge 13G Example A"
     component_types: ["BIOS", "FRMW"]
+    exclude_categories: ["AS", "SA"] # Skip OEM SAS/SATA drive firmware unless explicitly wanted
     require_pci_match_for_cards: true
   - system_id: "04F7"
     label: "PowerEdge 12G Example B"
     component_types: ["BIOS", "FRMW"]
+    exclude_categories: ["AS", "SA"]
     require_pci_match_for_cards: true
 
 # Match add-in cards by exact PCI vendor:device[:subvendor:subdevice] IDs.

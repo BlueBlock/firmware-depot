@@ -119,6 +119,7 @@ fn offline_sync_with_local_pin_and_mark_preserves_verification_status() {
             label: "Example 13G".to_string(),
             component_types: vec![],
             categories: vec![],
+            exclude_categories: vec![],
             require_pci_match_for_cards: true,
         }],
         pci_devices: vec![PciRule {
