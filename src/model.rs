@@ -167,9 +167,14 @@ pub struct PinOverride {
     #[serde(default)]
     pub sha256: Option<String>,
 
-    /// Dell component type (e.g., `"FRMW"`).
+    /// Dell component type (e.g., `"FRMW"`, `"BIOS"`).
     #[serde(default = "default_frmw")]
     pub component_type: String,
+
+    /// Optional Dell `componentID` (e.g., `"159"` for BIOS, `"25227"` for iDRAC/LC) used when
+    /// synthesizing `<SupportedDevices>` for a pin pruned from Dell's current `Catalog.xml`.
+    #[serde(default)]
+    pub component_id: Option<String>,
 
     /// Dell category code (e.g., `"NI"`, `"SA"`, `"BI"`, `"ES"`).
     #[serde(default)]

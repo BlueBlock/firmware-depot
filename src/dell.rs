@@ -1094,9 +1094,14 @@ fn synthesize_component_xml(
         xml_escape(&pin.component_type)
     ));
     if !pin.category.is_empty() {
+        let cat_code = if pin.category.eq_ignore_ascii_case("BIOS") {
+            "BI"
+        } else {
+            pin.category.as_str()
+        };
         out.push_str(&format!(
             "<Category value=\"{}\"><Display lang=\"en\">{}</Display></Category>",
-            xml_escape(&pin.category),
+            xml_escape(cat_code),
             xml_escape(&pin.category)
         ));
     }
@@ -1104,15 +1109,28 @@ fn synthesize_component_xml(
         out.push_str("<SupportedSystems><Brand key=\"3\" prefix=\"PE\">");
         for sid in &pin.system_ids {
             out.push_str(&format!(
-                "<Model systemID=\"{}\"><Display lang=\"en\">System {}</Display></Model>",
+                "<Model systemID=\"{}\" systemIDType=\"BIOS\"><Display lang=\"en\">System {}</Display></Model>",
                 xml_escape(&normalize_hex_upper(sid)),
                 xml_escape(&normalize_hex_upper(sid))
             ));
         }
         out.push_str("</Brand></SupportedSystems>");
     }
+    let effective_comp_id = pin.component_id.as_deref().or_else(|| {
+        if pin.component_type.eq_ignore_ascii_case("BIOS") {
+            Some("159")
+        } else if pin.category.to_ascii_lowercase().contains("idrac") {
+            Some("25227")
+        } else {
+            None
+        }
+    });
     if !pin.pci_ids.is_empty() {
-        out.push_str("<SupportedDevices><Device componentID=\"0\">");
+        let cid = effective_comp_id.unwrap_or("0");
+        out.push_str(&format!(
+            "<SupportedDevices><Device componentID=\"{}\">",
+            xml_escape(cid)
+        ));
         for pci in &pin.pci_ids {
             let parts: Vec<String> = pci.split(':').map(normalize_hex_lower).collect();
             match parts.as_slice() {
@@ -1132,6 +1150,12 @@ fn synthesize_component_xml(
             }
         }
         out.push_str("</Device></SupportedDevices>");
+    } else if let Some(cid) = effective_comp_id {
+        out.push_str(&format!(
+            "<SupportedDevices><Device componentID=\"{}\" embedded=\"1\"><Display lang=\"en\"><![CDATA[{}]]></Display></Device></SupportedDevices>",
+            xml_escape(cid),
+            pin.name.replace("]]>", "]]]]><![CDATA[>")
+        ));
     }
     out.push_str("</SoftwareComponent>");
     out
@@ -1530,6 +1554,7 @@ mod tests {
                 local_pin_file: None,
                 sha256: None,
                 component_type: "FRMW".to_string(),
+                component_id: None,
                 category: "Network".to_string(),
                 package_type: "LW64".to_string(),
                 system_ids: vec!["0619".to_string()],
@@ -1548,5 +1573,31 @@ mod tests {
         assert!(match_component(&comps[1], &profile).is_none());
         // EXP14G (0715) never matches 0619
         assert!(match_component(&comps[2], &profile).is_none());
+
+        // Synthesized BIOS pin automatically gets Dell universal BIOS componentID 159 + Category BI
+        let bios_pin = PinOverride {
+            id: "bios-example".to_string(),
+            name: "Example Server BIOS 2.19.0".to_string(),
+            release_id: "BIOS1".to_string(),
+            version: "2.19.0".to_string(),
+            repo_path: "pins/BIOS_EXAMPLE.EXE".to_string(),
+            source_url: None,
+            local_pin_file: None,
+            sha256: None,
+            component_type: "BIOS".to_string(),
+            component_id: None,
+            category: "BIOS".to_string(),
+            package_type: "LW64".to_string(),
+            system_ids: vec!["0619".to_string()],
+            pci_ids: vec![],
+            supersedes_release_ids: vec![],
+            supersedes_pci_ids: vec![],
+            reason: "Pruned from current catalog".to_string(),
+            verification: VerificationMatrix::default(),
+        };
+        let synth = synthesize_component_xml(&bios_pin, "pins/BIOS_EXAMPLE.EXE", 1024, "deadbeef");
+        assert!(synth.contains("componentID=\"159\""));
+        assert!(synth.contains("Category value=\"BI\""));
+        assert!(synth.contains("hashAlgorithm=\"SHA256\""));
     }
 }

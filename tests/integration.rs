@@ -140,6 +140,7 @@ fn offline_sync_with_local_pin_and_mark_preserves_verification_status() {
             local_pin_file: Some("Network_Firmware_WTTP6_WN64_22.0.9.EXE".to_string()),
             sha256: None,
             component_type: "FRMW".to_string(),
+            component_id: None,
             category: "Network".to_string(),
             package_type: "LW64".to_string(),
             system_ids: vec!["0619".to_string()],
